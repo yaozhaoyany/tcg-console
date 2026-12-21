@@ -1,0 +1,153 @@
+.relbar,
+.relcheck,
+.relday > div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.rel > .relbar,
+.relcheck,
+.relday > div {
+  justify-content: space-between;
+}
+.rel p {
+  font-size: 13px;
+  color: #67798c;
+  margin: 9px 0;
+}
+.relbox {
+  background: white;
+  border: 1px solid #dce4ea;
+  border-radius: 15px;
+  margin-top: 15px;
+  overflow: hidden;
+}
+.relbox > .relbar {
+  padding: 16px 20px 12px;
+}
+.relbox > .relfilters {
+  padding: 0 20px 16px;
+  font-size: 13px;
+}
+.rel input[type="month"] {
+  font: 600 17px "Microsoft YaHei UI";
+  border: 0;
+  color: inherit;
+  width: 158px;
+  cursor: pointer;
+}
+.relcount {
+  color: #087e69;
+  background: #e7f8f3;
+  padding: 4px 9px;
+  border-radius: 25px;
+  font-weight: 600;
+  font-size: 13px;
+}
+.relwarning {
+  color: #a05b21;
+  font-size: 12px;
+}
+.relgrid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 1px;
+  background: #e5ebef;
+  border-block: 1px solid #e5ebef;
+}
+.weekday {
+  text-align: center;
+  font-size: 12px;
+  color: #607286;
+  background: #f6f8fa;
+  padding: 10px;
+}
+.relday {
+  display: block;
+  text-align: left;
+  background: white;
+  height: 119px;
+  padding: 7px;
+  overflow: hidden;
+  align-content: start;
+}
+.relday > div {
+  margin-bottom: 4px;
+}
+.relday b {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+}
+.relday small,
+.relday em {
+  color: #6a7d90;
+  font: 12px "Microsoft YaHei UI";
+}
+.relday em {
+  padding-left: 4px;
+}
+.relday span {
+  display: block;
+  border-left: 3px solid currentColor;
+  padding: 4px;
+  margin: 3px 0;
+  border-radius: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.relday:disabled {
+  cursor: default;
+  opacity: 1;
+}
+.relday:not(:disabled):hover,
+.relday.today {
+  background: #f2fcf9;
+  box-shadow: inset 0 0 0 1px #36ac97;
+}
+.relday.today b {
+  background: #087e69;
+  color: white;
+}
+.relday.muted {
+  background: #fafbfc;
+  color: #bac5ce;
+}
+.relcheck,
+.releaseRow {
+  border-top: 1px solid #e8edf1;
+  padding: 12px 0;
+}
+.relbox .releaseRow {
+  padding: 15px 22px;
+}
+.releaseRow {
+  font-size: 13px;
+  color: #697a8d;
+}
+.releaseRow strong {
+  display: block;
+  font-size: 16px;
+  color: #152a3a;
+  margin: 6px 0;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 850px) {
+  .relday {
+    padding: 3px;
+  }
+  .relday small {
+    display: none;
+  }
+  .relgrid {
+    min-width: 710px;
+  }
+  .relbox {
+    overflow: auto;
+  }
+}
