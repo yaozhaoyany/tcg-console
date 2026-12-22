@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
 from urllib.parse import urljoin, urlsplit
 import httpx
+from community import COLLECTIONS, OFFICIAL, DCG, WIKI, POKE, digica, pokecolor, yugipedia, merge
 
 RIOT = "https://playriftbound.com/zh-cn/news/announcements/"
 SOURCES = {
@@ -230,26 +231,80 @@ def riot(get):
             yield product("lol_default", name, name, raw, "官方系列公告", url, code)
 
 
-def sync(g, client):
+def official(g, get):
     game = g["id"]
     if game not in SOURCES:
         raise ValueError("尚未接入官网")
 
-    def get(url):
-        return client.get(url, follow_redirects=True).raise_for_status()
-
     if game == "lol_default":
-        items = riot(get)
-    elif game.endswith("_sc"):
-        items = chinese(game, get)
-    else:
-        items = japanese(game, get)
-    rows = {x["id"]: x for x in items if x["day"] and x["name"]}
-    if not rows:
-        raise ValueError("未解析到官方发售日期")
-    return dict(
-        items=list(rows.values()), updated=datetime.now().isoformat(timespec="seconds")
-    )
+        return riot(get)
+    if game.endswith("_sc"):
+        return chinese(game, get)
+    return japanese(game, get)
+
+
+def release_type(game, item, ocg_types):
+    kind, name, code = item["kind"], item["name"], item["code"]
+    # Some catalogues list gift boxes and collectible sets as decks or packs.
+    if re.search(
+        r"礼盒|禮盒|牌組盒|卡套|桌垫|纪念套装|限定套装|决斗套装|决斗万全套组|豪華卡牌收藏"
+        r"|スペシャルセット|スリーブ|プレイマット|プロテクター", name
+    ):
+        return None
+    if game.startswith("gundam_") and re.match(r"^(SC|PC|PB|EVX)\d", code):
+        return None
+    if game.startswith("ygo_"):
+        if kind in ("基本パック", "补充包"):
+            return "扩展" if "时光飞越包" in name else "数字盒"
+        if kind in ("主题卡组", "構築済みデッキ", "预组", "构筑"):
+            return "构筑"
+        if kind in ("系列补充包", "特殊包", "コンセプトパック", "スペシャルパック"):
+            return "扩展"
+        if kind in ("简中商品", "扩充包"):
+            # Wiki and collection listings don't distinguish core sets.
+            if code in ocg_types:
+                return ocg_types[code]
+            if re.fullmatch(r"(SD|SR|CH)\d\d", code):
+                return "构筑"
+            if kind == "扩充包":
+                return "扩展"
+        return None
+    if kind in ("基本卡组", "卡组", "构筑", "预组", "デッキ", "構築済みデッキ"):
+        return "构筑"
+    if kind in ("补充包", "扩充包", "拡張パック", "ブースター"):
+        return "补充包"
+    if game.startswith("dgm_") and re.fullmatch(r"LM-?\d+", code):
+        return "补充包"
+    if game == "lol_default" and kind.startswith(("官方路线图", "官方系列公告")):
+        return None if "试炼之地" in name else "补充包"
+    return None
+
+
+def restrict_feed(game, feed, ocg_types):
+    items = []
+    for item in feed.get("items", []):
+        category = release_type(game, item, ocg_types)
+        if category:
+            items.append(dict(item, type=category))
+    return dict(feed, items=items)
+
+
+def code_types(result):
+    items = result.get("items", [])
+    return {x["code"]: x["type"] for x in items if x["code"]}
+
+
+def read_source(loader, previous):
+    try:
+        rows = {x["id"]: x for x in loader() if x["name"] and x["day"]}
+        if not rows:
+            raise ValueError("未解析到发售日期")
+        return dict(items=list(rows.values()), updated=datetime.now().isoformat(timespec="seconds"))
+    except Exception as e:
+        msg = ("HTTP " + str(e.response.status_code)
+               if isinstance(e, httpx.HTTPStatusError)
+               else str(e) if type(e) == ValueError else "目录读取失败")
+        return dict(previous, error=msg)
 
 
 class Calendar:
@@ -261,6 +316,23 @@ class Calendar:
         self.data = (
             json.loads(self.file.read_text("utf8")) if self.file.exists() else {}
         )
+
+        # Reapply scope to legacy caches before they can be served or reused on failure.
+        for game in sorted(self.data, key=lambda key: key == "ygo_sc"):
+            result = self.data[game]
+            sources = result.get("feeds", {OFFICIAL: result})
+            ocg = code_types(self.data.get("ygo_ocg", {})) if game == "ygo_sc" else {}
+            feeds = {}
+            for key, feed in sources.items():
+                feeds[key] = restrict_feed(game, feed, ocg)
+                if game == "ygo_ocg" and key == OFFICIAL:
+                    ocg = code_types(feeds[key])
+            self.data[game] = dict(result, feeds=feeds, items=merge(feeds))
+
+    def save(self):
+        tmp = self.file.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.data, ensure_ascii=False), "utf8")
+        tmp.replace(self.file)
 
     def games(self):
         return [
@@ -276,26 +348,49 @@ class Calendar:
             games = self.games()
             self.progress = 0
             with httpx.Client(timeout=15) as client, ThreadPoolExecutor(4) as pool:
+                def get(url):
+                    return client.get(url, follow_redirects=True).raise_for_status()
 
                 def one(g):
-                    try:
-                        return sync(g, client)
-                    except Exception as e:
-                        msg = (
-                            "HTTP " + str(e.response.status_code)
-                            if isinstance(e, httpx.HTTPStatusError)
-                            else str(e)
-                            if type(e) == ValueError
-                            else "目录读取失败"
-                        )
-                        return dict(self.data.get(g["id"], {}), error=msg)
+                    game = g["id"]
+                    old = self.data.get(game, {})
+                    previous = old.get("feeds", {OFFICIAL: old})
+                    feeds = {}
+                    ocg = code_types(self.data.get("ygo_ocg", {})) if game == "ygo_sc" else {}
 
-                for i, (g, res) in enumerate(zip(games, pool.map(one, games))):
-                    self.data[g["id"]] = res
-                    self.progress = i + 1
-            tmp = self.file.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self.data, ensure_ascii=False), "utf8")
-            tmp.replace(self.file)
+                    def add(key, loader):
+                        result = read_source(loader, previous.get(key, {}))
+                        feeds[key] = restrict_feed(game, result, ocg)
+
+                    add(OFFICIAL, lambda: official(g, get))
+                    if game == "ygo_ocg":
+                        ocg = code_types(feeds[OFFICIAL])
+                    if game.startswith("dgm_"):
+                        add(DCG, lambda: digica(game, get))
+                    if game in COLLECTIONS:
+                        add(POKE, lambda: pokecolor(game, get))
+                    if game == "ygo_sc":
+                        codes = {p["number"].split("(")[0] for p in g["packs"]
+                                 if isinstance(p, dict) and p.get("number")}
+                        codes.update(x["code"] for x in feeds[POKE].get("items", []))
+                        # Japanese codes only identify candidate pages, never dates.
+                        codes.update(x["code"] for x in self.data.get("ygo_ocg", {}).get("items", [])
+                                     if not older([x["day"]]))
+                        add(WIKI, lambda: yugipedia(codes, get))
+                    return dict(feeds=feeds, items=merge(feeds),
+                                updated=max(f.get("updated", "") for f in feeds.values()),
+                                error="、".join(k + " " + f["error"] for k, f in feeds.items() if f.get("error")))
+
+                # Resolve the OCG catalogue before looking up Simplified Chinese editions.
+                primary = [g for g in games if g["id"] != "ygo_sc"]
+                for g, result in zip(primary, pool.map(one, primary)):
+                    self.data[g["id"]] = result
+                    self.progress += 1
+                for g in games:
+                    if g["id"] == "ygo_sc":
+                        self.data[g["id"]] = one(g)
+                        self.progress += 1
+            self.save()
         finally:
             self.progress = None
             self.lock.release()
@@ -313,7 +408,7 @@ def install(app, jh, local):
                     id=g["id"],
                     name=g["name"],
                     source=SOURCES.get(g["id"]),
-                    **cal.data.get(g["id"], {}),
+                    **{k: v for k, v in cal.data.get(g["id"], {}).items() if k != "feeds"},
                 )
                 for g in cal.games()
             ],

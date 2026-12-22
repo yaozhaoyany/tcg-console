@@ -7,6 +7,7 @@ import {
   Empty,
   App,
   Segmented,
+  Select,
   Spin,
 } from "antd";
 import {
@@ -18,6 +19,7 @@ import {
   Copy,
   CalendarDays,
 } from "lucide-react";
+import { timeline, type Category } from "./releaseGroups";
 import "./calendar.css";
 
 type Pack = {
@@ -26,7 +28,11 @@ type Pack = {
   code: string;
   name: string;
   kind: string;
+  type: Category;
   url: string;
+  source?: string;
+  conflict?: boolean;
+  refs?: { source: string; day: string; url: string; cached: boolean }[];
 };
 type Game = {
   id: string;
@@ -66,7 +72,10 @@ export default function Releases({ token }: { token: string }) {
     [filter, show] = useState(false),
     [q, search] = useState(""),
     [term, find] = useState(""),
-    [view, mode] = useState("月历"),
+    [view, mode] = useState("发售时间轴"),
+    [period, setPeriod] = useState("近期"),
+    [pendingOnly, setPending] = useState(false),
+    [details, inspect] = useState<string[]>([]),
     [day, pick] = useState(""),
     [busy, wait] = useState(false);
   const [selected, select] = useState<string[] | null>(() =>
@@ -136,8 +145,9 @@ export default function Releases({ token }: { token: string }) {
   );
   const rows = active
     .flatMap((g) => (g.items || []).map((p) => ({ ...p, g })))
+    .filter(p => !pendingOnly || p.day.length === 7)
     .filter((p) =>
-      (p.g.name + " " + p.code + " " + p.name + " " + p.kind)
+      (p.g.name + " " + p.code + " " + p.name + " " + p.kind + " " + p.type)
         .toLowerCase()
         .includes(q.trim().toLowerCase()),
     )
@@ -164,16 +174,14 @@ export default function Releases({ token }: { token: string }) {
             <b style={{ color: tone(p.g) }}>{p.g.name}</b>　
             {p.day || "日期待定"}
             {p.day.length === 7 ? " · 日待定" : ""}
-            {p.g.error ? " · 缓存" : ""}
+            {" · "}{p.source || "官网"}
+            {p.conflict && <b className="relwarning"> · 日期冲突</b>}
           </div>
           <strong>
             {p.code} {p.name}
           </strong>
           <div>
-            {p.kind || "商品"} ·{" "}
-            <a href={p.url} target="_blank" rel="noreferrer">
-              查看官方来源 ↗
-            </a>
+            {p.type}{p.kind && p.type !== p.kind && " · " + p.kind}
             {p.code && (
               <Button
                 type="link"
@@ -188,6 +196,13 @@ export default function Releases({ token }: { token: string }) {
               </Button>
             )}
           </div>
+          <div className="relbar">
+            {(p.refs || [{source: "官网", day: p.day, url: p.url, cached: !!p.g.error}]).map((ref) => (
+              <a key={ref.source} href={ref.url} target="_blank" rel="noreferrer">
+                {ref.source} {ref.day}{ref.cached && "（缓存）"} ↗
+              </a>
+            ))}
+          </div>
         </div>
       ))
     ) : (
@@ -196,6 +211,57 @@ export default function Releases({ token }: { token: string }) {
         description="所选范围内暂无发售记录"
       />
     );
+  }
+  const years = [...new Set(games.flatMap(g => (g.items || []).map(p => p.day.slice(0,4))))].sort();
+  const currentYear = today.slice(0,4);
+  const history = years.filter(y => y < currentYear).reverse();
+  const schedule = timeline(period === "近期" ? future : rows.filter(p => p.day.startsWith(period)));
+  function cards(groups: (typeof rows)[]) {
+    return groups.map(group => {
+      const p = group.find(x => x.g.name.endsWith("简中")) || group[0];
+      const name = p.name.replace(/^(数码宝贝卡牌对战|デジモンカードゲーム|游戏王 公式卡片游戏 决斗怪兽|航海王卡牌对战)\s*/, "")
+        .replace(/（简体中文版）$/, "").trim();
+      return (
+        <button className="releaseCard" key={p.g.id + p.id}
+          onClick={() => inspect(group.map(x => x.g.id + ":" + x.id))}>
+          <div className="releaseMeta">
+            <span data-kind={p.type}>{p.type}</span>
+            <b style={{color: tone(p.g)}}>{p.g.name.replace(/ (简中|日文)$/, "")}</b>
+            {p.code && <code>{p.code}</code>}
+            <ChevronRight size={15} />
+          </div>
+          <strong>{name || p.name}</strong>
+          <div className="releaseDates">
+            {group.map(x => (
+              <span key={x.g.id} className={x.day.length === 7 ? "pendingDate" : ""}>
+                {x.g.name.split(" ").at(-1)}
+                <b>{x.day.length === 7 ? Number(x.day.slice(5)) + " 月 · 日期待定"
+                  : x.day.slice(5).replace("-", "/")}</b>
+                {x.conflict ? <em>⚠ 日期冲突</em> : x.source && x.source !== "官网" ? "◇ " + x.source : "官网"}
+              </span>
+            ))}
+          </div>
+        </button>
+      );
+    });
+  }
+  function renderTimeline() {
+    if (!schedule.length) return <Empty description="所选范围内暂无发售记录" />;
+    return schedule.map(([ym, groups]) => {
+      const pending = groups.flat().filter(x => x.day.length === 7).length;
+      return (
+        <section className="releaseMonth" key={ym}>
+          <h2>
+            <time dateTime={ym}>
+              {ym.slice(0, 4)} 年 <b>{Number(ym.slice(5))} 月</b>
+            </time>
+            <small>{groups.length} 款</small>
+            {!!pending && <span>{pending} 个版本日期待定</span>}
+          </h2>
+          <div className="releaseCards">{cards(groups)}</div>
+        </section>
+      );
+    });
   }
   const errors = games.filter((g) => g.error).length;
   const stamp = games
@@ -208,7 +274,7 @@ export default function Releases({ token }: { token: string }) {
         <div>
           <h1>发售日历</h1>
           <p>
-            官方发售情报 ·{" "}
+            官网与社区发售情报 ·{" "}
             {stamp
               ? stamp.replace("T", " ").slice(0, 16) + " 更新"
               : "等待同步"}
@@ -255,15 +321,24 @@ export default function Releases({ token }: { token: string }) {
               />
               <Button onClick={() => setMonth(today.slice(0, 7))}>本月</Button>
             </>
-          ) : (
-            <b>从今天起</b>
-          )}
+          ) : view === "发售时间轴" ? (
+            <div className="periodButtons">
+              {["近期", ...years.filter(y => y >= currentYear)].map(value => (
+                <button key={value} aria-pressed={period === value}
+                  onClick={() => setPeriod(value)}>{value}</button>
+              ))}
+              {!!history.length && <Select aria-label="历史年份" variant="borderless"
+                placeholder="往年" value={history.includes(period) ? period : undefined}
+                options={history.map(value => ({value, label: value}))} onChange={setPeriod} />}
+            </div>
+          ) : <b>从今天起</b>}
           <span className="relcount">
-            {view === "月历" ? current.length : future.length} 款
+            {view === "发售时间轴" ? schedule.reduce((n, [, groups]) => n + groups.length, 0) + " 款"
+              : (view === "月历" ? current.length : future.length) + " 个版本"}
           </span>
           <div className="grow" />
           <Segmented
-            options={["月历", "即将发售"]}
+            options={["发售时间轴", "月历", "即将发售"]}
             value={view}
             onChange={mode}
           />
@@ -291,9 +366,12 @@ export default function Releases({ token }: { token: string }) {
                 show(true);
               }}
             >
-              {errors} 个品类未更新
+              {errors} 个品类有来源未更新
             </button>
           )}
+          <Checkbox checked={pendingOnly} onChange={e => setPending(e.target.checked)}>
+            仅看日期待定
+          </Checkbox>
           <div className="grow" />
           <Input
             allowClear
@@ -339,6 +417,7 @@ export default function Releases({ token }: { token: string }) {
                         }}
                         title={p.g.name + " " + p.code + " " + p.name}
                       >
+                        {p.conflict ? "⚠ " : p.source && p.source !== "官网" ? "◇ " : ""}
                         {p.g.name} · {p.code || p.name}
                       </span>
                     ))}
@@ -350,12 +429,11 @@ export default function Releases({ token }: { token: string }) {
             {current.some((p) => p.day === month) &&
               list(current.filter((p) => p.day === month))}
           </>
-        ) : (
-          list(future)
-        )}
+        ) : view === "即将发售" && list(future)}
       </div>
+      {view === "发售时间轴" && renderTimeline()}
       <p>
-        来源为各游戏地区官网，计划可能调整。仅公布月份的商品列在月历下方。点击日期可查看商品和官网链接。
+        ◇ 社区补充　⚠ 日期冲突，优先显示官网日期。点击商品或月历日期可核对各来源。近期包含今天起的商品和本月日期待定的商品。
       </p>
       <Drawer
         title="筛选游戏与语言"
@@ -403,15 +481,17 @@ export default function Releases({ token }: { token: string }) {
             )}
             <small style={{ color: g.error ? "#af5715" : "#728090" }}>
               {g.error
-                ? g.updated
-                  ? "使用缓存 · " + g.updated.slice(0, 10)
-                  : g.error
+                ? g.error + " · 未更新"
                 : !g.updated
                   ? "待同步"
                   : "已同步"}
             </small>
           </div>
         ))}
+      </Drawer>
+      <Drawer title="商品与发售来源" open={details.length > 0}
+        onClose={() => inspect([])} width={490}>
+        {list(rows.filter(x => details.includes(x.g.id + ":" + x.id)))}
       </Drawer>
       <Drawer
         open={!!day}
